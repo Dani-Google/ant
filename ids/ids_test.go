@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -88,6 +89,36 @@ func TestUUIDv7AndUUIDShareALayout(t *testing.T) {
 	}
 }
 
+// A ULID's first 10 characters are its millisecond timestamp in base 32.
+func TestULIDCarriesTheTime(t *testing.T) {
+	before := time.Now().UnixMilli()
+	id := ULID()
+	after := time.Now().UnixMilli()
+
+	var ms int64
+
+	for _, c := range id[:10] {
+		ms = ms<<5 | int64(strings.IndexRune(crockford, c))
+	}
+
+	if ms < before || ms > after {
+		t.Fatalf("ULID %s carries time %d, outside %d..%d", id, ms, before, after)
+	}
+}
+
+// settle waits, once the test ends, until the clock reaches the time of the last
+// key. A burst of keys runs ahead of the clock, and a later test that compares a
+// key's time with the clock would see it.
+func settle(t *testing.T) {
+	t.Cleanup(func() {
+		clock.mu.Lock()
+		ahead := clock.last>>12 - time.Now().UnixMilli()
+		clock.mu.Unlock()
+
+		time.Sleep(time.Duration(ahead+1) * time.Millisecond)
+	})
+}
+
 func TestULID(t *testing.T) {
 	first := ULID()
 	if len(first) != 26 {
@@ -137,6 +168,8 @@ func TestSnowflake(t *testing.T) {
 // thousands to a millisecond. Each must still sort after the one before, or they
 // fill an index the way random UUIDs do (#353).
 func TestKeysIncreaseWithinAMillisecond(t *testing.T) {
+	settle(t)
+
 	const n = 100_000
 
 	t.Run("UUIDv7", func(t *testing.T) {
@@ -182,6 +215,8 @@ func TestKeysIncreaseWithinAMillisecond(t *testing.T) {
 // Goroutines that make keys at once each see their own keys increase, and no two
 // keys are the same.
 func TestKeysIncreaseAcrossGoroutines(t *testing.T) {
+	settle(t)
+
 	const (
 		workers = 8
 		each    = 20_000
