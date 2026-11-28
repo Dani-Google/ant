@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"regexp"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 )
@@ -129,5 +130,93 @@ func TestSnowflake(t *testing.T) {
 
 	if !sort.SliceIsSorted(keys, func(i, j int) bool { return keys[i] < keys[j] }) {
 		t.Fatal("keys do not sort in order")
+	}
+}
+
+// Keys made in a tight loop, as an InsertMany or an import makes them, come
+// thousands to a millisecond. Each must still sort after the one before, or they
+// fill an index the way random UUIDs do (#353).
+func TestKeysIncreaseWithinAMillisecond(t *testing.T) {
+	const n = 100_000
+
+	t.Run("UUIDv7", func(t *testing.T) {
+		last := UUIDv7[key]()
+
+		for range n {
+			next := UUIDv7[key]()
+			if bytes.Compare(next[:], last[:]) <= 0 {
+				t.Fatalf("%x does not sort after %x", next, last)
+			}
+
+			last = next
+		}
+	})
+
+	t.Run("UUID", func(t *testing.T) {
+		last := UUID()
+
+		for range n {
+			next := UUID()
+			if next <= last {
+				t.Fatalf("%s does not sort after %s", next, last)
+			}
+
+			last = next
+		}
+	})
+
+	t.Run("ULID", func(t *testing.T) {
+		last := ULID()
+
+		for range n {
+			next := ULID()
+			if next <= last {
+				t.Fatalf("%s does not sort after %s", next, last)
+			}
+
+			last = next
+		}
+	})
+}
+
+// Goroutines that make keys at once each see their own keys increase, and no two
+// keys are the same.
+func TestKeysIncreaseAcrossGoroutines(t *testing.T) {
+	const (
+		workers = 8
+		each    = 20_000
+	)
+
+	made := make([][]key, workers)
+
+	var wg sync.WaitGroup
+
+	for w := range made {
+		wg.Go(func() {
+			keys := make([]key, each)
+			for i := range keys {
+				keys[i] = UUIDv7[key]()
+			}
+
+			made[w] = keys
+		})
+	}
+
+	wg.Wait()
+
+	seen := make(map[key]bool, workers*each)
+
+	for w, keys := range made {
+		for i, k := range keys {
+			if seen[k] {
+				t.Fatalf("%x came out twice", k)
+			}
+
+			seen[k] = true
+
+			if i > 0 && bytes.Compare(k[:], keys[i-1][:]) <= 0 {
+				t.Fatalf("goroutine %d made %x after %x", w, k, keys[i-1])
+			}
+		}
 	}
 }
