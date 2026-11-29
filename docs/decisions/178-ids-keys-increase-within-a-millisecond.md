@@ -21,6 +21,10 @@ The keys held a millisecond timestamp and random bits after it. Keys made in one
 
 Now the 12 bits after the timestamp hold the fraction of the millisecond, in 4096ths, as `github.com/google/uuid`'s `NewV7` does and RFC 9562 section 6.2 describes as method 3. A mutex keeps the last value, and a key made in the same 4096th as the one before, or after the clock stepped back, takes the next value. `ULID` puts the same 12 bits at the start of its 80, so one clock serves both. The keys stay valid version 7 UUIDs and valid ULIDs, and one made earlier still sorts before one made now.
 
+The same measurement with the new keys gives 30 MB at 90%, and ULIDs in a `text` key also fill their index to 90%.
+
+The fraction takes 12 of the random bits: a version 7 UUID keeps 62 and a ULID 68. Within a process no two keys share a time, so the random bits only have to tell apart keys that different processes made in the same 4096th of a millisecond.
+
 More than 4096 keys a millisecond push the timestamp ahead of the clock until it catches up: eight goroutines that did nothing but make keys ran 39 ms ahead after 800,000. An application that writes each key to a database makes them far slower.
 
 Rejected:

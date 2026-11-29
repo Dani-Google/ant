@@ -46,9 +46,8 @@ func UUID() string {
 
 // UUIDv7 returns a version 7 UUID as any 16-byte type: a millisecond timestamp,
 // the fraction of the millisecond, then random bits, so values sort by time. With
-// a UUID type such as
-// github.com/google/uuid's, the key is a native uuid column, where UUID's string
-// is a text one:
+// a UUID type such as github.com/google/uuid's, the key is a native uuid column,
+// where UUID's string is a text one:
 //
 //	ant.GenerateKey(b, &Orders.ID, ids.UUIDv7[uuid.UUID])
 func UUIDv7[T ~[16]byte]() T {
