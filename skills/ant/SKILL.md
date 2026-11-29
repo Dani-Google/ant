@@ -295,7 +295,7 @@ every database, and pass values as arguments, never in the text:
 
 ```go
 rows, err := ant.Raw[User](db, `SELECT * FROM users WHERE age > ?`, 18).All(ctx) // []User
-countPtr, err := ant.Raw[int](db, `SELECT count(*) FROM users`).First(ctx) // *int
+countPtr, err := ant.Raw[int](db, `SELECT count(*) FROM users`).First(ctx)       // *int
 ```
 
 ## Writes
