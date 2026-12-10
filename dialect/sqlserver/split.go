@@ -172,7 +172,7 @@ func goLine(s string, i int) (next int, count int, ok bool) {
 	end := strings.IndexByte(s[i:], '\n')
 	if end < 0 {
 		end = len(s) - i
-		}
+	}
 
 	fields := strings.Fields(s[i : i+end])
 	if len(fields) == 0 || !strings.EqualFold(fields[0], "GO") {
