@@ -177,7 +177,7 @@ func goLine(s string, i int) (next int, count int, ok bool) {
 	fields := strings.Fields(s[i : i+end])
 	if len(fields) == 0 || !strings.EqualFold(fields[0], "GO") {
 		return 0, 0, false
-		}
+	}
 
 	count = 1
 	if len(fields) > 1 {
