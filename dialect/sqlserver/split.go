@@ -177,21 +177,21 @@ func goLine(s string, i int) (next int, count int, ok bool) {
 	fields := strings.Fields(s[i : i+end])
 	if len(fields) == 0 || !strings.EqualFold(fields[0], "GO") {
 		return 0, 0, false
-		}
+		
 
 	count = 1
 	if len(fields) > 1 {
 		if strings.HasPrefix(fields[1], "--") {
 			// "GO -- comment": the rest of the line is a comment.
-			} else if n, err := strconv.Atoi(fields[1]); err == nil && n >= 0 {
+		} else if n, err := strconv.Atoi(fields[1]); err == nil && n >= 0 {
 			if len(fields) > 2 && !strings.HasPrefix(fields[2], "--") {
 				return 0, 0, false
-				}
+				
 			count = n
-			} else {
+		} else {
 			return 0, 0, false
-			}
-		}
+			
+		
 
 	return min(i+end+1, len(s)), count, true
 }
@@ -229,7 +229,7 @@ func (parts) Split(d *schema.Dialect, script string) []string {
 			if next, count, ok := goLine(script, i); ok {
 				for j := 0; j < count; j++ {
 					flush(i)
-					}
+					
 				i = next
 				start = i
 
