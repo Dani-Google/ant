@@ -226,10 +226,10 @@ func (parts) Split(d *schema.Dialect, script string) []string {
 		c := script[i]
 
 		if lineStart {
-						if next, count, ok := goLine(script, i); ok {
-							for j := 0; j < count; j++ {
-								flush(i)
-								}
+			if next, count, ok := goLine(script, i); ok {
+				for j := 0; j < count; j++ {
+					flush(i)
+					}
 				i = next
 				start = i
 
