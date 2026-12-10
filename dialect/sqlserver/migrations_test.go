@@ -64,13 +64,13 @@ func TestGfiSplitGoLines(t *testing.T) {
 		[]string{"SELECT 1", "SELECT 2"},
 		d.Runner.Split(d, "SELECT 1\nGO -- end of batch\nSELECT 2"),
 		"a comment after GO",
-			
+		
 
 	require.Equal(
 		t,
 		[]string{"INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (1)", "SELECT 1"},
-		d.Runner.Split(d, "INSERT INTO t VALUES (1)\nGO 3\nSELECT 1"),		   
-			"GO 3 runs the batch three times (or Split refuses it)",
+		d.Runner.Split(d, "INSERT INTO t VALUES (1)\nGO 3\nSELECT 1"),		 
+		"GO 3 runs the batch three times (or Split refuses it)",
 		
 }
 
