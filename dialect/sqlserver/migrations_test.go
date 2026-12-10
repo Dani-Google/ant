@@ -55,6 +55,7 @@ go
 	require.Equal(t, `SELECT "x;y"`, got[5])
 	require.Equal(t, "SELECT 3", got[6])
 }
+
 func TestGfiSplitGoLines(t *testing.T) {
 	d := migrations(t)
 
@@ -73,7 +74,7 @@ func TestGfiSplitGoLines(t *testing.T) {
 		)
 }
 
-		// typeName writes a type the one way SQL Server reports it, so that a model's
+// typeName writes a type the one way SQL Server reports it, so that a model's
 // type and the database's compare.
 func TestTypeName(t *testing.T) {
 	for in, want := range map[string]string{
