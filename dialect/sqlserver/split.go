@@ -180,6 +180,7 @@ func goLine(s string, i int) (next int, count int, ok bool) {
 	}
 
 	count = 1
+
 	if len(fields) > 1 {
 		if strings.HasPrefix(fields[1], "--") {
 			// "GO -- comment": the rest of the line is a comment.
@@ -187,6 +188,7 @@ func goLine(s string, i int) (next int, count int, ok bool) {
 			if len(fields) > 2 && !strings.HasPrefix(fields[2], "--") {
 				return 0, 0, false
 			}
+
 			count = n
 		} else {
 			return 0, 0, false
@@ -230,6 +232,7 @@ func (parts) Split(d *schema.Dialect, script string) []string {
 				for j := 0; j < count; j++ {
 					flush(i)
 				}
+
 				i = next
 				start = i
 
