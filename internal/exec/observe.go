@@ -149,6 +149,41 @@ func Wrap(e Executor, interceptors []Interceptor, replica, detailed bool) Execut
 	return &Observed{e, interceptors, replica, detailed}
 }
 
+// Observe reports a statement whose operation does not run through an
+// Executor, such as database/sql's transaction controls.
+func Observe(
+	ctx context.Context,
+	interceptors []Interceptor,
+	detailed bool,
+	text string,
+	run func(context.Context) error,
+) error {
+	if len(interceptors) == 0 {
+		if err := run(ctx); err != nil {
+			return &Error{text, err, detailed}
+		}
+
+		return nil
+	}
+
+	o := &Observed{Interceptors: interceptors, Detailed: detailed}
+	s := &Statement{SQL: text}
+
+	ctx, start, emit, err := o.before(ctx, s)
+	if err != nil {
+		return err
+	}
+
+	err = run(ctx)
+	emit(err, time.Since(start))
+
+	if err != nil {
+		return &Error{s.SQL, err, detailed}
+	}
+
+	return nil
+}
+
 func (o *Observed) before(
 	ctx context.Context,
 	s *Statement,
