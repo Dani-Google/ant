@@ -35,6 +35,7 @@ var (
 func noLockOf(s dialect.Syntax) dialect.Syntax {
 	s.NoLockOf = true
 	s.Explain = "EXPLAIN FORMAT=JSON"
+	s.JSON = dialect.JSONMariaDB
 
 	return s
 }
@@ -47,6 +48,7 @@ func selfReads(s dialect.Syntax) dialect.Syntax {
 	s.WrapSelfReads = true
 	s.Explain = "EXPLAIN FORMAT=TREE"
 	s.CastIntegers = true
+	s.JSON = dialect.JSONMySQL
 
 	return s
 }

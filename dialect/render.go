@@ -454,6 +454,10 @@ func (r *renderer) node(e qb.Expr) {
 		}
 
 		r.cond(e)
+	case qb.JSONValue:
+		r.jsonValue(e)
+	case qb.JSONLength:
+		r.jsonLength(e)
 	default:
 		r.fail("expression", e)
 	}
@@ -1888,6 +1892,10 @@ func (r *renderer) escape(c rune) {
 func (r *renderer) cond(c qb.Cond) {
 	switch c := c.(type) {
 	case qb.Compare:
+		if bind := r.jsonOperand(c.Left); bind != nil {
+			c.Right = bind(c.Right)
+		}
+
 		if c.Op == qb.OpILike && r.s.NoILike {
 			r.write("LOWER(")
 			r.expr(c.Left)
@@ -1914,8 +1922,22 @@ func (r *renderer) cond(c qb.Cond) {
 
 		r.escape(c.Escape)
 	case qb.In:
+		if bind := r.jsonOperand(c.Left); bind != nil && c.Sub == nil {
+			values := make([]qb.Expr, len(c.Values))
+
+			for i, v := range c.Values {
+				values[i] = bind(v)
+			}
+
+			c.Values = values
+		}
+
 		r.in(c)
 	case qb.Between:
+		if bind := r.jsonOperand(c.Left); bind != nil {
+			c.Low, c.High = bind(c.Low), bind(c.High)
+		}
+
 		r.expr(c.Left)
 		r.write(" BETWEEN ")
 		r.expr(c.Low)
@@ -1962,6 +1984,10 @@ func (r *renderer) cond(c qb.Cond) {
 		r.write("NOT (")
 		r.cond(c.Child)
 		r.write(")")
+	case qb.JSONHasKey:
+		r.jsonHasKey(c)
+	case qb.JSONContains:
+		r.jsonContains(c)
 	default:
 		r.fail("condition", c)
 	}
