@@ -248,7 +248,12 @@ func TestSQLServerRunsGoLines(t *testing.T) {
 
 		_, err := run[TicketDB](p, "up")
 		require.ErrorContains(t, err, "INSERT INTO nowhere")
-		require.Zero(t, scalar[int](p, "SELECT COUNT(*) FROM named WHERE name = N'd'"), "rolled back")
+
+		require.Zero(
+			t,
+			scalar[int](p, "SELECT COUNT(*) FROM named WHERE name = N'd'"),
+			"rolled back",
+		)
 	})
 }
 
