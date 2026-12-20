@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ type engine struct {
 	bind       func(tx *sql.Tx) (any, error)
 	plain      any
 	seeders    []seeder
+	clock      clock
 	output     sync.Mutex // the lock timer can print alongside the main path
 }
 
@@ -439,6 +441,8 @@ func (e *engine) up(ctx context.Context, to string) error {
 			return err
 		}
 
+		e.clock.after(rows)
+
 		entries := e.entries(c, rows)
 		if err := e.validate(entries, rows); err != nil {
 			return err
@@ -513,7 +517,7 @@ func (e *engine) absorb(ctx context.Context, conn *sql.Conn, m Migration) error 
 		Key:       m.key(),
 		Name:      m.Name,
 		Checksum:  m.Checksum(),
-		AppliedAt: time.Now(),
+		AppliedAt: e.clock.next(),
 		Success:   true,
 	})
 }
@@ -529,7 +533,8 @@ func (e *engine) apply(ctx context.Context, conn *sql.Conn, m Migration) (err er
 		statements = e.d.Runner.Split(e.d, m.SQL)
 		if len(statements) == 0 {
 			return fmt.Errorf(
-				"%w: %s has no statements. Write it, or delete the file",
+				"%w: %s has no statements. Write them, or put SELECT 1; in it if there is nothing to run. "+
+					"To delete the file, put back the snapshot it replaced too, from git",
 				ErrBadMigration,
 				m.ID(),
 			)
@@ -567,23 +572,33 @@ func (e *engine) apply(ctx context.Context, conn *sql.Conn, m Migration) (err er
 	}
 
 	started := time.Now()
+
 	r := record{
 		Kind:      m.Kind,
 		Key:       m.key(),
 		Name:      m.Name,
 		Checksum:  m.Checksum(),
-		AppliedAt: started,
+		AppliedAt: e.clock.next(),
 		Success:   true,
 	}
 
+	release, err := e.limitLocks(ctx, conn, plain)
+	if err != nil {
+		return err
+	}
+
 	if plain {
-		err = e.applyPlain(ctx, conn, m, &r, check)
+		err = e.applyPlain(ctx, conn, m, &r, started, check)
 	} else {
-		err = e.applyInTx(ctx, conn, m, &r, check)
+		err = e.applyInTx(ctx, conn, m, &r, started, check)
+	}
+
+	if restored := release(); err == nil {
+		err = restored
 	}
 
 	if err != nil {
-		return err
+		return e.lockAdvice(err, !plain)
 	}
 
 	e.say("Applied %s (%s)", m.ID(), r.Duration.Round(time.Millisecond))
@@ -611,6 +626,7 @@ func (e *engine) applyInTx(
 	conn *sql.Conn,
 	m Migration,
 	r *record,
+	started time.Time,
 	check func(context.Context, schema.Querier) error,
 ) error {
 	tx, err := conn.BeginTx(ctx, nil)
@@ -618,6 +634,12 @@ func (e *engine) applyInTx(
 		return err
 	}
 	defer tx.Rollback()
+
+	if set, _ := e.lockTimeout(true); set != "" {
+		if _, err := tx.ExecContext(ctx, set); err != nil {
+			return fmt.Errorf("ant: set the lock timeout: %w", err)
+		}
+	}
 
 	if err := e.ran(ctx, tx, m); err != nil {
 		return e.explain(m, err, "failed and was rolled back")
@@ -631,7 +653,7 @@ func (e *engine) applyInTx(
 		return err
 	}
 
-	r.Duration = time.Since(r.AppliedAt)
+	r.Duration = time.Since(started)
 
 	if err := e.history.write(ctx, tx, *r); err != nil {
 		return fmt.Errorf("ant: record %s: %w", m.ID(), err)
@@ -654,12 +676,13 @@ func (e *engine) applyPlain(
 	conn *sql.Conn,
 	m Migration,
 	r *record,
+	started time.Time,
 	check func(context.Context, schema.Querier) error,
 ) error {
-	started := *r
-	started.Success, started.Error = false, unfinished
+	running := *r
+	running.Success, running.Error = false, unfinished
 
-	if err := e.history.writeAlone(ctx, conn, started); err != nil {
+	if err := e.history.writeAlone(ctx, conn, running); err != nil {
 		return fmt.Errorf("ant: record %s: %w", m.ID(), err)
 	}
 
@@ -685,7 +708,7 @@ func (e *engine) applyPlain(
 		)
 	}
 
-	r.Duration = time.Since(r.AppliedAt)
+	r.Duration = time.Since(started)
 	// The context may be why it failed, and these must still run.
 	calm := context.WithoutCancel(ctx)
 	if err := e.resetSession(calm, conn); err != nil {
@@ -702,18 +725,14 @@ func (e *engine) applyPlain(
 	return e.history.writeAlone(calm, conn, *r)
 }
 
-// statements runs a file's statements one at a time on conn, with no
+// statements runs a file's statements one at a time on x, a connection or a
 // transaction, and names the one that fails.
-func (e *engine) statements(ctx context.Context, conn *sql.Conn, m Migration) error {
-	return each(ctx, conn, e.d.Runner.Split(e.d, m.SQL), m.SQL)
-}
+func (e *engine) statements(ctx context.Context, x execer, m Migration) error {
+	split := e.d.Runner.Split(e.d, m.SQL)
 
-// each runs a script's statements in order on x, and names the one that fails:
-// by its line, or by its text when the script does not show where it starts.
-func each(ctx context.Context, x execer, statements []string, script string) error {
-	lines, ok := splitWithLines(statements, script)
+	lines, ok := splitWithLines(split, m.SQL)
 	if !ok {
-		for _, statement := range statements {
+		for _, statement := range split {
 			if _, err := x.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("%w\n\nThe statement was:\n%s", err, statement)
 			}
@@ -747,11 +766,18 @@ func (e *engine) resetSession(ctx context.Context, x execer) error {
 	return err
 }
 
-func (e *engine) run(ctx context.Context, tx *sql.Tx, m Migration) error {
+// ran runs a migration inside tx, a file one statement at a time. PostgreSQL runs
+// a whole file as one string, but a failure then says nothing about which
+// statement it was unless the driver sends a position, which DDL and constraint
+// errors do not (#303). SQL Server cannot run a file with GO in it as one string
+// at all, as GO is no SQL (#565). It is one round trip per statement instead of
+// one per file, which a large data migration notices.
+//
+// A file that ends its own transaction never gets here: checkBody has refused it
+// before the transaction began.
+func (e *engine) ran(ctx context.Context, tx *sql.Tx, m Migration) error {
 	if m.run == nil {
-		_, err := tx.ExecContext(ctx, m.SQL)
-
-		return err
+		return e.statements(ctx, tx, m)
 	}
 
 	db, err := e.bind(tx)
@@ -760,23 +786,6 @@ func (e *engine) run(ctx context.Context, tx *sql.Tx, m Migration) error {
 	}
 
 	return m.run(ctx, db, tx)
-}
-
-// ran runs a file's statements one at a time inside tx. PostgreSQL runs a whole
-// file as one string, but a failure then says nothing about which statement it
-// was unless the driver sends a position, which DDL and constraint errors do not
-// (#303). Running them one by one, in the same transaction, lets the failing
-// statement and its line be named. It is one round trip per statement instead of
-// one per file, which a large data migration notices.
-//
-// A file that ends its own transaction never gets here: checkBody has refused it
-// before the transaction began.
-func (e *engine) ran(ctx context.Context, tx *sql.Tx, m Migration) error {
-	if m.run != nil || m.noTransaction {
-		return e.run(ctx, tx, m)
-	}
-
-	return each(ctx, tx, e.d.Runner.Split(e.d, m.SQL), m.SQL)
 }
 
 // statementError is a statement that failed, with where it starts in the file.
@@ -810,9 +819,8 @@ func (e *statementError) lineOf(offset int) int {
 // splitWithLines matches each statement Split returns back to the line it starts
 // on, by finding it in the script in order. Split keeps the comments before a
 // statement with it, so the line is the first that carries code, not the first
-// comment. A statement it cannot place, as one after SQL Server's GO line or one
-// that GO 3 repeats, leaves ok false. The statements still run one by one, since
-// the server does not know GO.
+// comment. A statement Split rebuilt, so that it is not a substring of the
+// script, leaves ok false, and the statements run with no lines to name.
 func splitWithLines(statements []string, script string) ([]splitLine, bool) {
 	out := make([]splitLine, 0, len(statements))
 
@@ -841,7 +849,8 @@ func splitWithLines(statements []string, script string) ([]splitLine, bool) {
 // findStatement returns where the statement starts in script at or after from.
 //
 // A statement starts where the one before it ended: at the top of the file, or
-// after the semicolon that closed the previous statement. A match anywhere else,
+// after the semicolon, or the line of its client's own, that closed the previous
+// statement. A match anywhere else,
 // as inside a comment that quotes the statement, is another occurrence, and the
 // search moves past it rather than taking it, so a comment above cannot claim the
 // statement's line.
@@ -863,9 +872,14 @@ func findStatement(script, statement string, from int) (int, bool) {
 	return 0, false
 }
 
+// clientLine is a line that ends a statement and is not SQL: GO, which SQL
+// Server's tools read, with a count or a comment after it if any, and
+// DELIMITER, which MySQL's does.
+var clientLine = regexp.MustCompile(`(?i)^\s*(GO(\s+\d+)?\s*(--.*|/\*.*)?|DELIMITER\s+\S+)\s*$`)
+
 // beginsStatement reports whether i is where a statement starts: at the top of
-// the script, or after the semicolon that ended the one before, with only
-// whitespace or a comment between.
+// the script, or after the semicolon or the client's line that ended the one
+// before, with only whitespace between.
 func beginsStatement(script string, i int) bool {
 	if i == 0 {
 		return true
@@ -878,7 +892,12 @@ func beginsStatement(script string, i int) bool {
 		case ';':
 			return true
 		default:
-			return false
+			// The last line above that holds anything, if i is not on it.
+			end := j + strings.IndexByte(script[j:i]+"\n", '\n')
+
+			return end < i && clientLine.MatchString(
+				strings.TrimRight(script[strings.LastIndexByte(script[:j], '\n')+1:end], "\r"),
+			)
 		}
 	}
 

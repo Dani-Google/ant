@@ -5,9 +5,9 @@ area: migrations
 status: active
 tags: [GO, Split, sqlserver, batch, statementError]
 issues: [477]
-related: [162, 199]
+related: [162, 199, 251]
 changed_by: []
-code: [dialect/sqlserver/split.go, migrate/engine.go]
+code: [dialect/sqlserver/split.go]
 tests: [dialect/sqlserver/migrations_test.go, tests/features/migrations/sqlserver_test.go]
 ---
 
