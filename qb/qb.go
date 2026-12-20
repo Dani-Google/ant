@@ -175,6 +175,13 @@ type Compare struct {
 	Left  Expr
 	Op    Op
 	Right Expr
+	// Decimal marks a compare whose value is a decimal, known from the type of
+	// the expression it was built on. A database that binds a decimal as text
+	// casts it where it meets an expression (Syntax.CastNumeric).
+	Decimal bool
+	// Escape is the escape character of a LIKE or ILIKE, written as an ESCAPE
+	// clause, or 0 for the database's default.
+	Escape rune
 }
 
 // In tests membership in a list, or in a subquery if Sub is set.
@@ -201,6 +208,8 @@ type IsNull struct {
 type Exists struct {
 	Select *Select
 	Negate bool
+	// Relation marks a subquery built for a relation condition, which correlates to the query around it, so a rename of that query's table must reach it.
+	Relation bool
 }
 
 // Lazy is a condition built at render time, when the call's context is known.
@@ -274,7 +283,13 @@ func Aliased(c Cond, table *TableRef, alias string) Cond {
 
 	switch c := c.(type) {
 	case Compare:
-		return Compare{expr(c.Left), c.Op, expr(c.Right)}
+		return Compare{
+			Left:    expr(c.Left),
+			Op:      c.Op,
+			Right:   expr(c.Right),
+			Decimal: c.Decimal,
+			Escape:  c.Escape,
+		}
 	case In:
 		return In{expr(c.Left), aliasedExprs(c.Values, table, alias), c.Sub, c.Negate}
 	case Between:
@@ -302,6 +317,25 @@ func Aliased(c Cond, table *TableRef, alias string) Cond {
 		return Or{aliasedConds(c.Children, table, alias)}
 	case Not:
 		return Not{Aliased(c.Child, table, alias)}
+	case JSONHasKey:
+		c.Doc = expr(c.Doc)
+
+		return c
+	case JSONContains:
+		c.Doc = expr(c.Doc)
+
+		return c
+	case Exists:
+		if !c.Relation {
+			return c
+		}
+
+		out := c
+		copied := *c.Select
+		copied.Where = aliasedConds(c.Select.Where, table, alias)
+		out.Select = &copied
+
+		return out
 	}
 
 	return c
@@ -383,6 +417,14 @@ func aliasedExpr(e Expr, table *TableRef, alias string) Expr {
 		return Cast{expr(e.Value), e.Type, e.Enum}
 	case Row:
 		return Row{aliasedExprs(e.Values, table, alias)}
+	case JSONValue:
+		e.Doc = expr(e.Doc)
+
+		return e
+	case JSONLength:
+		e.Doc = expr(e.Doc)
+
+		return e
 	}
 
 	return e

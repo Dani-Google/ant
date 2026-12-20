@@ -27,7 +27,6 @@ package ant
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -48,6 +47,11 @@ type DeletedAt = meta.DeletedAt
 // as schemas of this kind mark no time, so 0, and the Unix epoch with it, reads
 // back as the zero time.
 type UnixTime = meta.UnixTime
+
+// UnixMilli is a time stored as milliseconds since 1970, which keeps the order
+// of times within one second. On CreatedAt and UpdatedAt, it is maintained like
+// a time.Time, and the zero time is stored as 0, as with UnixTime.
+type UnixMilli = meta.UnixMilli
 
 // Base is an optional embeddable model base. ID is a generated primary key. Any
 // model's time.Time fields named CreatedAt and UpdatedAt are maintained for it.
@@ -87,7 +91,7 @@ type state struct {
 // sharedState is mutable state shared by a context's sessions.
 type sharedState struct {
 	nextReplica atomic.Uint64
-	// selects and inserts keep the SQL of statements by shape (shape.go). The
+	// selects and inserts keep the SQL of statements by shape (query_plan.go). The
 	// SQL depends on the dialect, which a context's sessions share.
 	selects plans[selectShape]
 	inserts plans[insertShape]
@@ -183,16 +187,16 @@ func Open[DB any](
 	}
 
 	if err := pool.PingContext(ctx); err != nil {
-		return nil, errors.Join(err, pool.Close())
+		return nil, joinCleanup(err, pool.Close())
 	}
 
 	if locker, ok := d.(dialect.BeginLocker); ok && locker.BeginLocks(dsn) {
 		options = append(slices.Clip(options), func(s *settings) { s.beginLocks = true })
 	}
 
-	db, err := wrap[DB](pool, pool, d, options)
+	db, err := wrap[DB](pool, exec.DB(pool), d, options)
 	if err != nil {
-		return nil, errors.Join(err, pool.Close())
+		return nil, joinCleanup(err, pool.Close())
 	}
 
 	return db, nil
@@ -205,7 +209,7 @@ func Wrap[DB any](d dialect.Dialect, pool *sql.DB, options ...Option) (*DB, erro
 		return nil, noContext[DB]()
 	}
 
-	return wrap[DB](pool, pool, d, options)
+	return wrap[DB](pool, exec.DB(pool), d, options)
 }
 
 func wrap[DB any](
@@ -237,7 +241,7 @@ func wrap[DB any](
 	for _, replica := range s.settings.replicas {
 		s.replicas = append(
 			s.replicas,
-			exec.Wrap(replica, s.settings.interceptors, true, s.settings.detailed),
+			exec.Wrap(exec.DB(replica), s.settings.interceptors, true, s.settings.detailed),
 		)
 	}
 
@@ -307,7 +311,7 @@ func Session[DB any](db *DB, options ...Option) *DB {
 	for _, pool := range s.settings.replicas[len(parent.settings.replicas):] {
 		s.replicas = append(
 			s.replicas,
-			exec.Wrap(pool, s.settings.interceptors, true, s.settings.detailed),
+			exec.Wrap(exec.DB(pool), s.settings.interceptors, true, s.settings.detailed),
 		)
 	}
 
@@ -351,7 +355,7 @@ func (c *Context) Close() error {
 	err := c.state.db.Close()
 
 	for _, replica := range c.state.settings.replicas {
-		err = errors.Join(err, replica.Close())
+		err = joinCleanup(err, replica.Close())
 	}
 
 	return err

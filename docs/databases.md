@@ -4,7 +4,7 @@ ant runs on five databases. PostgreSQL has everything. The others run queries, w
 
 | | PostgreSQL | MySQL | MariaDB | SQLite | SQL Server |
 | --- | --- | --- | --- | --- | --- |
-| Tested on | 13 to 18 | 8.4 | 11.8 | modernc 1.61 | 2022 |
+| Tested on | 13 to 18 | 8.4 | 11.8 | modernc 1.64 | 2022 |
 | Dialect | `postgres.Dialect` | `mysql.Dialect` | `mysql.MariaDB` | `sqlite.Dialect` | `sqlserver.Dialect` |
 | Driver name | `pgx` | `mysql` | `mysql` | `sqlite` | `sqlserver` |
 | Queries, relations, tracking, transactions | Yes | Yes | Yes | Yes | Yes |
@@ -12,11 +12,11 @@ ant runs on five databases. PostgreSQL has everything. The others run queries, w
 | A migration that changes tables runs in a transaction | Yes | No | No | Yes | Yes |
 | `migrate script` that runs each migration once | Yes | No | No | No | Yes |
 | Whole feature suite (`tests/features`) | Yes | Migrations | Migrations | Migrations | Migrations |
-| Conformance suite (`tests/conformance_test.go`) | Yes | Yes | Yes | Yes | Yes |
+| Conformance suite (`tests/conformance`) | Yes | Yes | Yes | Yes | Yes |
 | Concurrency suite (`tests/concurrency`) | Yes | Yes | Yes | Yes | Yes |
 | Upsert | Yes | Yes | Yes | Yes | No |
 | `MERGE` | From 15 | No | No | No | Yes |
-| Row locks | Yes | Yes | `ForUpdate` only | Held by the transaction with `_txlock=immediate` | No |
+| Row locks | Yes | Yes | `ForUpdate`, `NoWait`, `SkipLocked` (InnoDB, 10.6+) | Held by the transaction with `_txlock=immediate` | No |
 | `FULL JOIN` | Yes | No | No | Yes | Yes |
 | Lateral joins | Yes | Yes | No | No | No |
 | `UpdateReturning` | Yes | No | No | Yes | Yes |
@@ -26,6 +26,7 @@ ant runs on five databases. PostgreSQL has everything. The others run queries, w
 | `WITH` in a subquery, as in `Update` or `Delete` after `FromCTE` or `Recursive` | Yes | Yes | Yes | Yes | No |
 | `ILike`, `FILTER`, `NULLS FIRST` | Native | Emulated | Emulated | `ILike` emulated | Emulated |
 | `Explain` | `EXPLAIN` | `EXPLAIN FORMAT=TREE`, from 8.0.16 | `EXPLAIN FORMAT=JSON`, from 10.1.2 | `EXPLAIN QUERY PLAN` details | No |
+| `Truncate` | `TRUNCATE TABLE` | `TRUNCATE TABLE` | `TRUNCATE TABLE` | `DELETE FROM` | `TRUNCATE TABLE` |
 
 Only PostgreSQL runs the whole feature suite, whose tables are written in its DDL; the others run its migrations section. The conformance suite covers what the dialects write differently, on every database, but it is smaller, so expect rough edges off PostgreSQL that nobody has hit yet.
 
@@ -57,6 +58,8 @@ Error helpers mean the same everywhere. `ant.IsUniqueViolation` works on all fiv
 
 **Affected rows on MySQL and MariaDB.** The driver counts the rows an `UPDATE` changed, not the rows it matched, so a write that matches a row and leaves every value as it was counts zero. `SaveChanges` reads that count, and tells the two apart by asking whether the row is still there under the same conditions the write carried: a row still there saves successfully, so a put whose body equals the row is not a conflict. A bulk `Update`, and `UpdateMany`, return the count as the database gives it, so their `n` is the rows they changed rather than the rows they matched there: `if n == 0 { not found }` is wrong on these two, and `n` can be smaller than the number of rows the condition selected. Both follow the driver's count, so `clientFoundRows` would change the second and break the first, as the upsert above explains.
 
+**String escapes in raw SQL.** When `ant.Raw` and `SQLCond` scan raw SQL for `?` marks and `@name` arguments, a backslash escapes the next character in the string forms each database treats that way: MySQL and MariaDB in any `'...'` or `"..."` string, and PostgreSQL only inside `E'...'` or `e'...'`. SQLite and SQL Server use the doubled quote only. MySQL and MariaDB are read with the default `sql_mode`; under `NO_BACKSLASH_ESCAPES` a backslash is an ordinary character, and `SELECT 'C:\', @a` bound before and now fails with `does not use argument "a"`. That is a documented limit.
+
 **Writes that read their own table on MySQL.** MySQL refuses an `UPDATE` or `DELETE` whose subquery reads the table being written (error 1093), so ant wraps such a subquery in a derived table there, which MySQL reads first. A subquery with several columns that share a name, or that are expressions, takes MySQL 8.0.19 or later, for the derived table's column list, and a correlated one 8.0.14. An upsert's `Set` that reads its own table is refused even through a derived table, so there ant writes the rows as `INSERT ... SELECT`, which MySQL allows. A `SELECT` has no `DEFAULT`, so `InsertMany` with such a `Set` and a column left to its default is refused with `ErrUnsupported`.
 
 **`OUTPUT` on SQL Server.** SQL Server refuses it on a table with triggers, so a model that needs a key back cannot be inserted into one.
@@ -77,6 +80,8 @@ Error helpers mean the same everywhere. `ant.IsUniqueViolation` works on all fiv
 
 **Writers at once on SQLite.** SQLite has one writer at a time. A second connection that writes fails at once with "database is locked" unless the DSN makes it wait, and a transaction that reads and then writes can fail even then, unless it takes the write lock when it begins: use `_pragma=busy_timeout(5000)&_txlock=immediate`. `PRAGMA journal_mode=WAL` lets readers go on while one writes; it stays with the file, so run it once rather than in the DSN, where every new connection would need the write lock to set it.
 
+**`Truncate` on SQLite.** SQLite has no `TRUNCATE TABLE`, so `Truncate` runs `DELETE FROM`. Unlike PostgreSQL, MySQL, MariaDB and SQL Server, where `Truncate` refuses a table another table refers to, SQLite quietly cascades or nulls child rows when the foreign key carries `ON DELETE CASCADE` or `SET NULL`. `AUTOINCREMENT` counters are not reset on SQLite (same as sequences on PostgreSQL, unlike MySQL and SQL Server).
+
 **Paging on SQL Server.** `OFFSET ... FETCH` needs an `ORDER BY`, so ant adds a meaningless one if the query has none, or `ORDER BY 1` after `Distinct`, which takes only items of the select list. SQL Server refuses a `Limit` of zero.
 
 **Ordering on SQL Server.** SQL Server refuses an `ORDER BY` in a subquery, derived table or CTE without `OFFSET` (error 1033). There it cannot change which rows the nested query yields, so ant leaves it out of `Exists`, `InSub`, `SubOf`, `From`, `FromCTE`, `JoinSub` and the other nested queries, and keeps it when the nested query has a `Limit` or an `Offset`. `NULLS FIRST` and `NULLS LAST` are a `CASE` before the value on MySQL, MariaDB and SQL Server, written only when the order moves NULLs from where these databases put them, below every value. Under `Distinct` that `CASE` is outside the select list, which SQL Server refuses, so there `Asc().NullsLast()` and `Desc().NullsFirst()` return `ErrUnsupported`.
@@ -95,7 +100,7 @@ Error helpers mean the same everywhere. `ant.IsUniqueViolation` works on all fiv
 
 - Only pgx converts a slice, a map or a plain struct: a `[]string` to `text[]`, a map or a struct to `jsonb`. The MySQL, SQLite and SQL Server drivers take only what `database/sql` converts, so on those four `Open` refuses such a field, naming it, unless its type has a `driver.Valuer` and an `sql.Scanner`. `ant.JSON[T]` stores one as JSON on every database. A field that is only read, such as a `readonly` `map[string]any` from a JSON column, needs only to be read, which ant does (decision 152).
 
-- SQLite has no decimal type. A `decimal.Decimal` in a `NUMERIC` column with a fraction is stored as a `REAL`, so `SumOf` and `Sum` add floats there: 1.10 + 2.20 reads back as 3.3000000000000003. The other four databases add decimals exactly. On SQLite, keep money in integer cents, or in a `TEXT` column summed in Go.
+- SQLite has no decimal type. A `decimal.Decimal` in a `NUMERIC` column with a fraction is stored as a `REAL`, so `SumOf` and `Sum` add floats there: 1.10 + 2.20 reads back as 3.3000000000000003. The other four databases add decimals exactly. On SQLite, keep money in integer cents, or in a `TEXT` column summed in Go: a `TEXT` column compares as text, so a filter or `HAVING` on it orders lexically, with `"9"` past `"10"`. A `decimal.Decimal` argument compared with an expression, as in `HAVING` on a `Sum`, is written `CAST(? AS NUMERIC)`, because the driver binds the decimal's string `Value` as TEXT and an expression's result has no affinity to convert it (#384).
 - A `uint64` above `math.MaxInt64` is refused by the SQLite and SQL Server drivers, through `database/sql`: `uint64 values with high bit set are not supported`. pgx and the MySQL driver take one, into PostgreSQL's `numeric(20,0)`, which ant makes for a `uint64`, and MySQL's `BIGINT UNSIGNED`. pgx still refuses one in an `sql.Null[uint64]`; a `*uint64` or a bare `uint64` field takes it. A key the database generates stays `bigint` on PostgreSQL, as an identity must be an integer, and a foreign key takes the type of the key it refers to.
 - `ant.JSON` and `secure.Value` refuse text that is not valid UTF-8, as a text column does: `encoding/json` would store U+FFFD in its place.
 - pgx writes a pointer to a nil `json.RawMessage` as the JSON `null`, not as `NULL`.
@@ -125,6 +130,20 @@ Error helpers mean the same everywhere. `ant.IsUniqueViolation` works on all fiv
 
 **Parameters.** Limits differ: 65,535 on PostgreSQL and MySQL, 32,766 on SQLite, and about 2,100 on SQL Server, where ant stays at 2,000. `InsertMany`, `SaveChanges`, and `Include` split their work to fit. Your own `In` with a long list does not.
 
+**JSON.** A probe into an `ant.JSON` column, as `&Users.Meta.V.Address.City`, and `ant.JSONText`, `JSONContains`, `JSONHasKey`, `JSONHas` and `JSONLength` work on all five databases, each in its own syntax (decisions 217 and 218): `->`/`->>` and jsonb operators on PostgreSQL, `JSON_EXTRACT`, `JSON_VALUE` and `JSON_CONTAINS` on MySQL (8.0.21 or later) and MariaDB, `json_extract`, `json_type` and `json_each` on SQLite, and `JSON_VALUE`, `JSON_QUERY` and `OPENJSON` on SQL Server. A missing key and a JSON null read as NULL everywhere. What still differs:
+
+- PostgreSQL's conditions need a `jsonb` column, as `ant.JSON`'s is; reading values works on `json` too. On a `json` column, `JSONHas`, `JSONHasKey`, `JSONLength` and `JSONContains` fail with PostgreSQL's own error.
+- `JSONContains` on MySQL and MariaDB uses `JSON_CONTAINS`, which also matches a scalar inside a nested array, as `{"a":["x"]}` containing `{"a":"x"}`; PostgreSQL's `@>`, and ant's spelled-out condition on SQLite and SQL Server, match a scalar in an array only at the path asked for. On SQLite and SQL Server it is one `EXISTS` per array element of the value, and a number compares as a float on SQL Server.
+- A time inside a document compares in UTC: to the microsecond on PostgreSQL, MySQL and MariaDB, the millisecond on SQLite, and 100 ns on SQL Server. A time with nanoseconds the database drops matches nothing on PostgreSQL and SQL Server, which round the stored text, as a plain time column does.
+- A `uint`, `uint64` or `uintptr` compares as `numeric` on PostgreSQL, `UNSIGNED` on MySQL and MariaDB and `decimal(20, 0)` on SQL Server. SQLite reads one past the largest int64 as a real: it compares by that value, and reading it into a `uint64` fails.
+- A type that writes its own JSON, as a decimal or a uuid, is read as text: `Eq`, `Ne`, `In` and `Like` work, `Gt`, `Gte`, `Lt`, `Lte` and `Between` are refused with `ErrJSONPath`, and `OrderBy` orders it as text.
+- A key that encoding/json escapes (`<`, `>`, `&`, U+2028, U+2029) or a control character (below U+0020, DEL), or one that starts with `-`, is refused with `ErrJSONPath` on every database, in a json tag and in `JSONText` and `JSONHasKey`: SQL Server and MariaDB do not find it.
+- `After` cannot order by a probe into a document, and says so with `ErrJSONPath`; `Page` and `Chunk` can.
+- SQL Server's `JSON_VALUE` reads a string of at most 4000 characters, and a longer one as NULL.
+- Text inside a document compares case-sensitively on PostgreSQL, SQLite and MySQL (`utf8mb4_bin`), and by the connection's collation on MariaDB and the database's on SQL Server, which ignore case by default.
+- `JSONText` of an object or an array gives its JSON text on PostgreSQL, MySQL, MariaDB and SQLite, and NULL on SQL Server, whose `JSON_VALUE` reads only scalars.
+- A key path, never a value, is written into the statement, quoted, so an expression index on the same expression serves the query. On MySQL and MariaDB a path with a backslash or a double quote in a key is bound instead, since a literal there reads a backslash by `sql_mode`.
+
 **Types.** `postgres.Array`, `postgres.JSONSet`, `postgres.Vector`, and the rest of `dialect/postgres` need PostgreSQL. A `postgres.Array` holds plain values, so reading an array with a NULL element is an error, not the text `NULL`, `false`, or zero. `Collate` quotes its name, which SQL Server does not accept.
 
 **Column types.** On PostgreSQL, `EnsureCreated` and migrations give a type PostgreSQL has a column for that column: `time.Duration` is `interval`, `net.IP` and `netip.Addr` are `inet`, `netip.Prefix` is `cidr`, `json.RawMessage` and a map with string keys are `jsonb`, and `github.com/shopspring/decimal`'s `Decimal` is `numeric`. A slice of a type that maps is an array of it, as `[]string` is `text[]`, unless the slice is a `Valuer` or a `Scanner`, which says itself how it is stored. A `netip.Addr` or `netip.Prefix` column allows `NULL`, which pgx writes for the zero value. A `cidr` refuses a prefix with bits set past its mask: call `Masked` on it, or name the column `inet`.
@@ -146,7 +165,7 @@ Before ant mapped them, a `time.Duration` was `bigint` and a `net.IP` and a `jso
 | Schemas | Yes | Yes | Yes | No | Yes |
 | A column that gains or loses identity | Yes | Yes | Yes | Rebuilds the table | No |
 
-**MySQL and MariaDB** commit around every statement that changes a table, so no transaction can hold a migration that has one. `diff` writes such a file with `-- ant:no-transaction` and a comment that says so. If it fails partway, what ran stays: `up` records the file as failed and names the statement, and refuses to go on until you finish the file by hand and run `migrate repair`. A file that only changes rows keeps its transaction.
+**MySQL and MariaDB** commit around every statement that changes a table, so no transaction can hold a migration that has one. `diff` writes such a file with `-- ant:no-transaction` and a comment that says so. If it fails partway, what ran stays: `up` records the file as failed and names the statement, and refuses to go on until you either finish the file by hand and run `migrate baseline <version>`, or undo what ran and run `migrate repair` so `up` runs it again. A file that only changes rows keeps its transaction.
 
 **SQLite** changes a column's type, nullability, default, key or checks by rebuilding the table, the way [SQLite's documentation](https://www.sqlite.org/lang_altertable.html#otheralter) gives: a new table, the rows copied, the old one dropped and the new one renamed. The file says so in a comment, and runs with foreign keys off, checking every row before it commits. SQLite cannot rename a constraint, so `drift` compares constraints by what they say.
 
@@ -165,7 +184,9 @@ import _ "modernc.org/sqlite"                 // SQLite
 import _ "github.com/microsoft/go-mssqldb"    // SQL Server
 ```
 
-Use `parseTime=true` in a MySQL or MariaDB DSN: without it times come back as bytes, so `ant.Open` refuses the DSN. A pool passed to `ant.Wrap` is not checked. A SQLite DSN names all three connection settings, as in `_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate`; `ant.Open` refuses an incomplete DSN so foreign keys stay on and concurrent writes wait for locks and begin immediately. The driver's `_busy_timeout` / `_timeout` shorthand is also accepted for `busy_timeout`; empty values do not count as a choice. `foreign_keys(0)`, `busy_timeout(0)`, and `_txlock=deferred` are explicit opt-outs.
+Use `parseTime=true` and leave `loc` at its default, UTC, in a MySQL or MariaDB DSN. `ant.Open` requires both time parsing and a fixed UTC location. It accepts `loc=UTC` and fixed UTC aliases such as `loc=Etc%2FUTC`. It rejects `loc=Local`, even on a UTC host, and zones with seasonal offsets such as `loc=Europe%2FLondon`. Review existing time values before switching a database from a local clock to UTC. With `ant.Wrap`, configure the application-owned pool with these settings.
+
+A SQLite DSN names all three connection settings, as in `_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate`; `ant.Open` refuses an incomplete DSN so foreign keys stay on and concurrent writes wait for locks and begin immediately. The driver's `_busy_timeout` / `_timeout` shorthand is also accepted for `busy_timeout`; empty values do not count as a choice. `foreign_keys(0)`, `busy_timeout(0)`, and `_txlock=deferred` are explicit opt-outs.
 
 `go-mssqldb`, as of v1.11.2, rolls a transaction back with the context it began with, and if that context has ended, it leaves a goroutine reading the connection after the connection went back to the pool, where the next statement races it. ant begins its own transactions, from `Tx`, `Begin`, `SaveChanges`, and `DryRun`, on a context that does not end, on a connection taken with yours, and rolls them back itself when yours ends, so they never meet this. A transaction you begin yourself and pass to `UseTx` can: on SQL Server, end it before its context does.
 
