@@ -1,6 +1,7 @@
 package sqlserver
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -167,39 +168,38 @@ func skipBlock(s string, i int) int {
 // goLine reports whether the line that starts at i is GO, the batch separator
 // of SQL Server's tools, and returns where the next line starts and how many
 // times the batch runs. A trailing -- comment is allowed, and so is a repeat
-// count: GO runs the batch once, GO 3 runs it three times, GO 0 drops it.
+// count: GO runs the batch once, GO 3 runs it three times, GO 0 drops it. A count
+// over 65535 is no count, so that a typing error does not fill the memory.
 func goLine(s string, i int) (next int, count int, ok bool) {
 	end := strings.IndexByte(s[i:], '\n')
 	if end < 0 {
 		end = len(s) - i
 	}
 
-	fields := strings.Fields(s[i : i+end])
-	if len(fields) == 0 || !strings.EqualFold(fields[0], "GO") {
+	line, _, _ := strings.Cut(s[i:i+end], "--")
+
+	fields := strings.Fields(line)
+	if len(fields) == 0 || len(fields) > 2 || !strings.EqualFold(fields[0], "GO") {
 		return 0, 0, false
 	}
 
 	count = 1
 
-	if len(fields) > 1 {
-		if strings.HasPrefix(fields[1], "--") {
-			// "GO -- comment": the rest of the line is a comment.
-		} else if n, err := strconv.Atoi(fields[1]); err == nil && n >= 0 {
-			if len(fields) > 2 && !strings.HasPrefix(fields[2], "--") {
-				return 0, 0, false
-			}
-
-			count = n
-		} else {
+	if len(fields) == 2 {
+		n, err := strconv.ParseUint(fields[1], 10, 16)
+		if err != nil {
 			return 0, 0, false
 		}
+
+		count = int(n)
 	}
 
 	return min(i+end+1, len(s)), count, true
 }
 
 // Split separates a script into statements at the semicolons outside strings,
-// names, comments and BEGIN ... END blocks, and at GO lines. A procedure,
+// names, comments and BEGIN ... END blocks, and at GO lines, whose count repeats
+// every statement since the last one. A procedure,
 // function, trigger or view runs to the next GO, or to the end, as SQL Server
 // takes the rest of the batch as its body. T-SQL needs no semicolon between
 // statements, so the statements ant writes that need a variable are written
@@ -207,7 +207,7 @@ func goLine(s string, i int) (next int, count int, ok bool) {
 func (parts) Split(d *schema.Dialect, script string) []string {
 	var out []string
 
-	start := 0
+	start, batch := 0, 0 // batch is where the statements since the last GO start in out
 	body, cases, words := 0, 0, 0
 	module := false
 
@@ -229,12 +229,18 @@ func (parts) Split(d *schema.Dialect, script string) []string {
 
 		if lineStart {
 			if next, count, ok := goLine(script, i); ok {
-				for j := 0; j < count; j++ {
-					flush(i)
+				flush(i)
+
+				statements := slices.Clone(out[batch:])
+				out = out[:batch]
+
+				for range count {
+					out = append(out, statements...)
 				}
 
 				i = next
 				start = i
+				batch = len(out)
 
 				continue
 			}

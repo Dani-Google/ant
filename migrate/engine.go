@@ -705,12 +705,16 @@ func (e *engine) applyPlain(
 // statements runs a file's statements one at a time on conn, with no
 // transaction, and names the one that fails.
 func (e *engine) statements(ctx context.Context, conn *sql.Conn, m Migration) error {
-	split := e.d.Runner.Split(e.d, m.SQL)
+	return each(ctx, conn, e.d.Runner.Split(e.d, m.SQL), m.SQL)
+}
 
-	lines, ok := splitWithLines(split, m.SQL)
+// each runs a script's statements in order on x, and names the one that fails:
+// by its line, or by its text when the script does not show where it starts.
+func each(ctx context.Context, x execer, statements []string, script string) error {
+	lines, ok := splitWithLines(statements, script)
 	if !ok {
-		for _, statement := range split {
-			if _, err := conn.ExecContext(ctx, statement); err != nil {
+		for _, statement := range statements {
+			if _, err := x.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("%w\n\nThe statement was:\n%s", err, statement)
 			}
 		}
@@ -719,7 +723,7 @@ func (e *engine) statements(ctx context.Context, conn *sql.Conn, m Migration) er
 	}
 
 	for _, s := range lines {
-		if _, err := conn.ExecContext(ctx, s.text); err != nil {
+		if _, err := x.ExecContext(ctx, s.text); err != nil {
 			return &statementError{
 				line:    s.line,
 				skipped: s.skipped,
@@ -772,23 +776,7 @@ func (e *engine) ran(ctx context.Context, tx *sql.Tx, m Migration) error {
 		return e.run(ctx, tx, m)
 	}
 
-	lines, ok := splitWithLines(e.d.Runner.Split(e.d, m.SQL), m.SQL)
-	if !ok || len(lines) == 0 {
-		return e.run(ctx, tx, m)
-	}
-
-	for _, s := range lines {
-		if _, err := tx.ExecContext(ctx, s.text); err != nil {
-			return &statementError{
-				line:    s.line,
-				skipped: s.skipped,
-				text:    s.text,
-				err:     err,
-			}
-		}
-	}
-
-	return nil
+	return each(ctx, tx, e.d.Runner.Split(e.d, m.SQL), m.SQL)
 }
 
 // statementError is a statement that failed, with where it starts in the file.
@@ -822,8 +810,9 @@ func (e *statementError) lineOf(offset int) int {
 // splitWithLines matches each statement Split returns back to the line it starts
 // on, by finding it in the script in order. Split keeps the comments before a
 // statement with it, so the line is the first that carries code, not the first
-// comment. A statement Split rebuilt so that it is not a substring of the script
-// leaves ok false, and the caller runs the file whole, as before.
+// comment. A statement it cannot place, as one after SQL Server's GO line or one
+// that GO 3 repeats, leaves ok false. The statements still run one by one, since
+// the server does not know GO.
 func splitWithLines(statements []string, script string) ([]splitLine, bool) {
 	out := make([]splitLine, 0, len(statements))
 
